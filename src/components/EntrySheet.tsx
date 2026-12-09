@@ -2,8 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { CATEGORIAS, TIPOS, TIPO_AJUDA } from "@/lib/constants";
-import { deleteRow, insertRows, mesDaFatura, updateGrupo, updateRow, useCartoes } from "@/lib/data";
-import { moneyInput, parseMoney } from "@/lib/format";
+import {
+  deleteRow,
+  deleteRows,
+  fetchProximos,
+  insertRows,
+  mesDaFatura,
+  updateGrupo,
+  updateRow,
+  useCartoes,
+} from "@/lib/data";
+import { brl, monthShort, moneyInput, parseMoney } from "@/lib/format";
 import type { Kind, Lancamento } from "@/lib/types";
 import { Chips, Field, Sheet, btnGhost, btnPrimary, inputCls } from "./ui";
 
@@ -16,30 +25,40 @@ type Props = {
   editing: Lancamento | null;
 };
 
+/** A receita either repeats ("Criar mês" copies it) or happens once (Pontual). */
+const REPETE = ["Todo mês", "Só este mês"] as const;
+
 export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props) {
   const [descricao, setDescricao] = useState("");
   const [valor, setValor] = useState("");
   const [categoria, setCategoria] = useState<string>(CATEGORIAS[0]);
   const [tipo, setTipo] = useState<(typeof TIPOS)[number]>("Fixo");
+  const [repete, setRepete] = useState<(typeof REPETE)[number]>("Todo mês");
   const [cartaoId, setCartaoId] = useState("");
   const { cartoes } = useCartoes();
   const [mesSel, setMesSel] = useState(mes.slice(0, 7));
   const [pago, setPago] = useState(false);
   const [observacao, setObservacao] = useState("");
+  const [verObs, setVerObs] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Set while asking whether to delete only this month or the following ones too. */
+  const [excluindo, setExcluindo] = useState<Lancamento[] | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setExcluindo(null);
     setDescricao(editing?.descricao ?? "");
     setValor(moneyInput(editing?.valor));
     setCategoria(editing?.categoria ?? CATEGORIAS[0]);
-    setTipo((editing?.tipo as (typeof TIPOS)[number]) ?? (kind === "receita" ? "Fixo" : "Variável"));
+    setTipo((editing?.tipo as (typeof TIPOS)[number]) ?? "Variável");
+    setRepete(editing?.tipo === "Pontual" ? "Só este mês" : "Todo mês");
     setCartaoId(editing?.cartao_id ?? "");
     setMesSel((editing?.mes ?? mes).slice(0, 7));
     setPago(editing?.pago ?? false);
     setObservacao(editing?.observacao ?? "");
+    setVerObs(!!editing?.observacao);
   }, [open, editing, kind, mes]);
 
   const isDesp = kind === "despesa";
@@ -56,7 +75,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
       mes: `${mesSel}-01`,
       descricao: descricao.trim(),
       categoria: isDesp ? categoria : null,
-      tipo: isDesp ? tipo : null,
+      tipo: isDesp ? tipo : repete === "Só este mês" ? ("Pontual" as const) : ("Fixo" as const),
       cartao_id: isDesp && cartaoId ? cartaoId : null,
       valor: valorN,
       pago,
@@ -82,11 +101,28 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     }
   }
 
-  async function excluir() {
-    if (!editing || !confirm(`Excluir "${editing.descricao}"?`)) return;
+  /** Asks how far to delete when the same bill exists in later months; otherwise a plain confirm. */
+  async function pedirExclusao() {
+    if (!editing) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const proximos = await fetchProximos(editing);
+      if (proximos.length > 0) setExcluindo(proximos);
+      else if (confirm(`Excluir "${editing.descricao}"?`)) await excluir([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function excluir(proximos: Lancamento[]) {
+    if (!editing) return;
     setSaving(true);
     try {
-      await deleteRow(editing.id);
+      if (proximos.length > 0) await deleteRows([editing.id, ...proximos.map((r) => r.id)]);
+      else await deleteRow(editing.id);
       onSaved();
       onClose();
     } catch (err) {
@@ -98,11 +134,32 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
 
   const titulo = `${editing ? "Editar" : "Nova"} ${isDesp ? "despesa" : "receita"}`;
 
+  const campoValor = (
+    <Field label="Valor (R$)">
+      <input
+        className={inputCls}
+        inputMode="decimal"
+        value={valor}
+        onChange={(e) => setValor(e.target.value)}
+        placeholder="0,00"
+        autoFocus={!editing && !isDesp}
+      />
+    </Field>
+  );
+
   return (
     <Sheet open={open} onClose={onClose} title={titulo}>
       <form onSubmit={salvar} className="space-y-4">
-        <Field label="Descrição">
-          <input className={inputCls} value={descricao} onChange={(e) => setDescricao(e.target.value)} autoFocus={!editing} />
+        {!isDesp && campoValor}
+
+        <Field label={isDesp ? "Descrição" : "De onde vem"}>
+          <input
+            className={inputCls}
+            value={descricao}
+            onChange={(e) => setDescricao(e.target.value)}
+            placeholder={isDesp ? undefined : "Ex.: Salário, freela, reembolso"}
+            autoFocus={!editing && isDesp}
+          />
         </Field>
         {editing?.parcela_total && (
           <p className="-mt-2 text-xs text-slate-500">
@@ -110,11 +167,9 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
           </p>
         )}
 
-        <Field label="Valor (R$)">
-          <input className={inputCls} inputMode="decimal" value={valor} onChange={(e) => setValor(e.target.value)} placeholder="0,00" />
-        </Field>
+        {isDesp && campoValor}
 
-        {isDesp && (
+        {isDesp ? (
           <>
             <Field label="Categoria">
               <select className={inputCls} value={categoria} onChange={(e) => setCategoria(e.target.value)}>
@@ -127,6 +182,13 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
               <Chips options={TIPOS} value={tipo} onChange={setTipo} />
             </Field>
           </>
+        ) : (
+          <Field
+            label="Repete?"
+            hint={repete === "Todo mês" ? "entra de novo quando criar o próximo mês" : "só neste mês"}
+          >
+            <Chips options={REPETE} value={repete} onChange={setRepete} />
+          </Field>
         )}
 
         {isDesp && (
@@ -160,7 +222,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
           <Field label="Mês">
             <input type="month" className={inputCls} value={mesSel} onChange={(e) => setMesSel(e.target.value)} required />
           </Field>
-          <Field label={isDesp ? "Pago?" : "Recebido?"}>
+          <Field label={isDesp ? "Pago?" : "Já recebeu?"}>
             <button
               type="button"
               onClick={() => setPago((v) => !v)}
@@ -173,23 +235,77 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
           </Field>
         </div>
 
-        <Field label="Observação">
-          <input className={inputCls} value={observacao} onChange={(e) => setObservacao(e.target.value)} />
-        </Field>
+        {verObs ? (
+          <Field label="Observação">
+            <input className={inputCls} value={observacao} onChange={(e) => setObservacao(e.target.value)} />
+          </Field>
+        ) : (
+          <button type="button" onClick={() => setVerObs(true)} className="text-sm font-semibold text-navy">
+            + Observação
+          </button>
+        )}
 
         {error && <p className="text-sm text-rose-700">Erro: {error}</p>}
 
-        <div className="flex gap-2 pt-1">
-          {editing && (
-            <button type="button" onClick={excluir} disabled={saving} className={`${btnGhost} text-rose-600`}>
-              Excluir
+        {editing && excluindo ? (
+          <ExcluirEscolha
+            r={editing}
+            proximos={excluindo}
+            saving={saving}
+            onSo={() => excluir([])}
+            onTodos={() => excluir(excluindo)}
+            onCancelar={() => setExcluindo(null)}
+          />
+        ) : (
+          <div className="flex gap-2 pt-1">
+            {editing && (
+              <button type="button" onClick={pedirExclusao} disabled={saving} className={`${btnGhost} text-rose-600`}>
+                Excluir
+              </button>
+            )}
+            <button type="submit" disabled={!valido || saving} className={`${btnPrimary} flex-1`}>
+              {saving ? "Salvando…" : "Salvar"}
             </button>
-          )}
-          <button type="submit" disabled={!valido || saving} className={`${btnPrimary} flex-1`}>
-            {saving ? "Salvando…" : "Salvar"}
-          </button>
-        </div>
+          </div>
+        )}
       </form>
     </Sheet>
+  );
+}
+
+function ExcluirEscolha({
+  r,
+  proximos,
+  saving,
+  onSo,
+  onTodos,
+  onCancelar,
+}: {
+  r: Lancamento;
+  proximos: Lancamento[];
+  saving: boolean;
+  onSo: () => void;
+  onTodos: () => void;
+  onCancelar: () => void;
+}) {
+  const ultimo = proximos[proximos.length - 1].mes;
+  const n = proximos.length;
+  const oque = r.grupo ? `parcela${n > 1 ? "s" : ""} seguinte${n > 1 ? "s" : ""}` : `mes${n > 1 ? "es" : ""} seguinte${n > 1 ? "s" : ""}`;
+  const total = [r, ...proximos].reduce((a, x) => a + x.valor, 0);
+  return (
+    <div className="space-y-2 rounded-xl bg-rose-50 p-3 ring-1 ring-rose-200">
+      <p className="text-sm text-rose-900">
+        <b>{r.descricao}</b> também está em {n} {oque} (até {monthShort(ultimo)}).
+      </p>
+      <button type="button" onClick={onTodos} disabled={saving} className="w-full rounded-xl bg-rose-600 px-4 py-3 font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50">
+        Excluir de {monthShort(r.mes)} em diante ({n + 1}× · {brl(total)})
+      </button>
+      <button type="button" onClick={onSo} disabled={saving} className={`${btnGhost} w-full text-rose-700`}>
+        Excluir só em {monthShort(r.mes)}
+      </button>
+      <button type="button" onClick={onCancelar} disabled={saving} className={`${btnGhost} w-full`}>
+        Cancelar
+      </button>
+    </div>
   );
 }

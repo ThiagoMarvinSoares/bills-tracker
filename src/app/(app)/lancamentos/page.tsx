@@ -220,8 +220,8 @@ export default function LancamentosPage() {
             <Card className="mb-4 text-center">
               <p className="mb-1 font-semibold text-slate-800">{monthShort(mes)} ainda não tem as contas do mês</p>
               <p className="mb-4 text-sm text-slate-500">
-                Copio as contas fixas, as variáveis e as receitas de {monthShort(mesAnterior(mes))}. Parcelas e compras
-                no cartão já estão lá. Gastos pontuais não são copiados.
+                Copio as contas fixas, as variáveis e as receitas que repetem de {monthShort(mesAnterior(mes))}.
+                Parcelas e compras no cartão já estão lá. Gastos e receitas &quot;só este mês&quot; não são copiados.
               </p>
               <button onClick={criarMes} disabled={criando} className={btnPrimary}>
                 {criando ? "Criando…" : `Criar ${monthShort(mes)} a partir de ${monthShort(mesAnterior(mes))}`}
@@ -399,7 +399,7 @@ function Linha({
           {nomeLancamento(r)}
         </p>
         <p className="truncate text-xs text-slate-500">
-          {[despesa ? r.categoria : "Receita", r.tipo, cartao && `💳 ${cartao}`].filter(Boolean).join(" · ")}
+          {[despesa ? r.categoria : "Receita", despesa ? r.tipo : r.tipo === "Pontual" ? "Só este mês" : "Todo mês", cartao && `💳 ${cartao}`].filter(Boolean).join(" · ")}
           {r.observacao && <span className="text-slate-400"> — {r.observacao}</span>}
         </p>
       </button>

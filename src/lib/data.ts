@@ -56,6 +56,11 @@ export async function deleteRow(id: string) {
   if (error) throw error;
 }
 
+export async function deleteRows(ids: string[]) {
+  const { error } = await supabase().from("lancamentos").delete().in("id", ids);
+  if (error) throw error;
+}
+
 export type Resumo = {
   receitas: number;
   recebido: number;
@@ -106,9 +111,12 @@ export function resumir(rows: Lancamento[]): Resumo {
   };
 }
 
-/** Rows that repeat every month: receitas and Fixo / Variável bills (one-off purchases are Pontual). */
+/**
+ * Rows that repeat every month: Fixo / Variável bills and receitas. One-offs are Pontual,
+ * on either side ("só este mês" for a receita); receitas saved before that choice have no tipo and repeat.
+ */
 export const recorrente = (r: Lancamento) =>
-  r.kind === "receita" || ((r.tipo === "Fixo" || r.tipo === "Variável") && r.valor > 0);
+  r.kind === "receita" ? r.tipo !== "Pontual" : (r.tipo === "Fixo" || r.tipo === "Variável") && r.valor > 0;
 
 /** A month is "created" once it has its recurring rows; installments and card purchases alone don't count. */
 export const mesCriado = (rows: Lancamento[]) => rows.some(recorrente);
@@ -141,6 +149,19 @@ export function proximoMes(rows: Lancamento[], destino: string): NovoLancamento[
 }
 
 export const mesAnterior = (mes: string) => addMonths(mes, -1);
+
+/**
+ * The same bill in the months after `r`: the rest of an installment purchase, or the copies
+ * "Criar mês" made of a recurring row (same kind and name). One-off rows have none.
+ */
+export async function fetchProximos(r: Lancamento): Promise<Lancamento[]> {
+  if (!r.grupo && !recorrente(r)) return [];
+  const base = supabase().from("lancamentos").select("*").gte("mes", addMonths(r.mes, 1));
+  const { data, error } = await (r.grupo ? base.eq("grupo", r.grupo) : base.eq("kind", r.kind).eq("descricao", r.descricao)).order("mes");
+  if (error) throw error;
+  const xs = (data as Lancamento[]).map(norm);
+  return r.grupo ? xs : xs.filter(recorrente);
+}
 
 export function nomeLancamento(r: Pick<Lancamento, "descricao" | "parcela_atual" | "parcela_total">) {
   return r.parcela_total ? `${r.descricao} ${r.parcela_atual}/${r.parcela_total}` : r.descricao;

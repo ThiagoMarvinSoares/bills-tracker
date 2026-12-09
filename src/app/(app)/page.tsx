@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import { EntrySheet } from "@/components/EntrySheet";
 import { MonthSwitcher, useMes } from "@/components/MonthProvider";
 import { Faturas } from "@/components/Faturas";
 import { QuickAdd } from "@/components/QuickAdd";
@@ -9,10 +11,25 @@ import { TIPO_CORES } from "@/lib/constants";
 import { resumir, useCartoes, useRange } from "@/lib/data";
 import { brl, pct } from "@/lib/format";
 
-function Kpi({ label, value, sub, color }: { label: string; value: string; sub?: string; color: string }) {
+function Kpi({
+  label,
+  value,
+  sub,
+  color,
+  action,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  color: string;
+  action?: React.ReactNode;
+}) {
   return (
     <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
-      <div className={`mb-2 h-1 w-8 rounded-full ${color}`} />
+      <div className="mb-2 flex items-center justify-between">
+        <div className={`h-1 w-8 rounded-full ${color}`} />
+        {action}
+      </div>
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
       <p className="mt-1 truncate text-xl font-bold text-slate-900 sm:text-2xl">{value}</p>
       {sub && <p className="mt-0.5 truncate text-xs text-slate-500">{sub}</p>}
@@ -24,6 +41,7 @@ export default function ResumoPage() {
   const { mes } = useMes();
   const { rows, error, reload } = useRange(mes, mes);
   const { cartoes } = useCartoes();
+  const [novaReceita, setNovaReceita] = useState(false);
   const r = rows ? resumir(rows) : null;
   const totalCategorias = r ? r.porCategoria.reduce((a, c) => a + c.total, 0) : 0;
   // Bars are relative to the biggest category so the ranking reads at a glance.
@@ -46,7 +64,20 @@ export default function ResumoPage() {
         {r && (
           <>
             <div className="grid grid-cols-2 gap-3 lg:col-span-2 lg:grid-cols-4">
-              <Kpi label="Receitas" value={brl(r.receitas)} sub={`Recebido: ${brl(r.recebido)}`} color="bg-emerald-600" />
+              <Kpi
+                label="Receitas"
+                value={brl(r.receitas)}
+                sub={`Recebido: ${brl(r.recebido)}`}
+                color="bg-emerald-600"
+                action={
+                  <button
+                    onClick={() => setNovaReceita(true)}
+                    className="-my-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                  >
+                    + Receita
+                  </button>
+                }
+              />
               <Kpi label="Despesas" value={brl(r.despesas)} sub={`Já pago: ${brl(r.pago)}`} color="bg-rose-500" />
               <Kpi
                 label="Sobra"
@@ -120,6 +151,14 @@ export default function ResumoPage() {
           </>
         )}
       </div>
+      <EntrySheet
+        open={novaReceita}
+        editing={null}
+        kind="receita"
+        mes={mes}
+        onClose={() => setNovaReceita(false)}
+        onSaved={reload}
+      />
     </>
   );
 }
