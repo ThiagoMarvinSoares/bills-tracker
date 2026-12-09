@@ -49,6 +49,7 @@ Abra o endereço da Vercel → menu do navegador → **Adicionar à tela de iní
   - **Sem data para acabar** (padrão): entra no mês lançado e em todos os meses já criados depois dele. Ao abrir o app, os meses até 12 à frente são criados sozinhos, copiando as contas que repetem do mês anterior.
   - **Até um mês**: uma linha por mês até o fim, ligadas entre si (como parcelas); nunca é copiada além do fim.
   - Mês que já tem a conta com o mesmo nome é pulado.
+  - **Editar** uma conta que repete (ou uma parcela) pergunta se a mudança vale só para o mês ou dele em diante; o "pago" de cada mês não muda. Na edição dá para trocar entre "sem data para acabar" e "até um mês".
 - **Criar mês** (botão em Lançamentos, para meses que não foram criados sozinhos): copia as contas Fixas e Variáveis sem fim e as receitas "Todo mês". Pontuais, receitas "Só este mês", parcelas e contas "até um mês" não são copiadas.
 - **Excluir**: se a conta também existe nos meses seguintes (conta que repete, ou as próximas parcelas), dá para excluir só no mês ou daquele mês em diante.
 - **Estimativas de cartão** importadas da planilha: apague a do mês quando começar a lançar as compras do cartão naquele mês, senão conta duas vezes.

@@ -50,6 +50,7 @@ export function useRange(from: string, to: string) {
 }
 
 export async function insertRows(rows: NovoLancamento[]) {
+  if (rows.length === 0) return;
   const { error } = await supabase().from("lancamentos").insert(rows);
   if (error) throw error;
 }
@@ -65,6 +66,7 @@ export async function deleteRow(id: string) {
 }
 
 export async function deleteRows(ids: string[]) {
+  if (ids.length === 0) return;
   const { error } = await supabase().from("lancamentos").delete().in("id", ids);
   if (error) throw error;
 }
@@ -445,4 +447,125 @@ export function buscar(rows: Lancamento[], consulta: string, cartoes: Cartao[] |
       const dist = (r: Lancamento) => valores.reduce((s, n) => s + Math.abs(r.valor - n), 0);
       return dist(a) - dist(b) || b.mes.localeCompare(a.mes) || (b.created_at ?? "").localeCompare(a.created_at ?? "");
     });
+}
+
+// ---------------------------------------------------------------- editar daqui em diante
+
+/** How long a repeating bill lasts: rolling on forever, or until a month (YYYY-MM-01). */
+export type Duracao = { semFim: true } | { semFim: false; ate: string };
+
+/** The fields of a bill that go to the following months; each month keeps its own pago. */
+type CamposConta = Pick<Lancamento, "descricao" | "valor" | "categoria" | "tipo" | "cartao_id" | "observacao">;
+
+async function updateIds(ids: string[], patch: Partial<Lancamento>) {
+  if (ids.length === 0) return;
+  const { error } = await supabase().from("lancamentos").update(patch).in("id", ids);
+  if (error) throw error;
+}
+
+/** Last month of a bill "até um mês" (its grupo), to show in the form when editing it. */
+export async function fimDaSerie(r: Lancamento): Promise<string> {
+  const proximos = await fetchProximos(r);
+  return proximos.length ? proximos[proximos.length - 1].mes : r.mes;
+}
+
+/**
+ * Saves `patch` on `r` and the bill's fields on the same bill in the following months
+ * (fetchProximos). With `duracao`, also reshapes the series:
+ * - sem fim: drops the grupo and fills the already created months after the series, then
+ *   keeps the coming months created (garantirMeses);
+ * - até um mês: ties the rows up to that month with a grupo, deletes the ones after it and
+ *   creates the missing months up to it.
+ * Without `duracao` (installments, or a bill that stopped repeating) only the fields change.
+ */
+export async function salvarDaquiEmDiante(
+  r: Lancamento,
+  patch: CamposConta & Pick<Lancamento, "pago" | "mes">,
+  duracao: Duracao | null,
+) {
+  const proximos = (await fetchProximos(r)).filter((x) => x.mes > patch.mes);
+  const campos: CamposConta = {
+    descricao: patch.descricao,
+    valor: patch.valor,
+    categoria: patch.categoria,
+    tipo: patch.tipo,
+    cartao_id: patch.cartao_id,
+    observacao: patch.observacao,
+  };
+  const modelo = (mes: string, grupo: string | null): NovoLancamento => ({
+    ...campos,
+    kind: r.kind,
+    mes,
+    data: null,
+    pago: false,
+    grupo,
+    parcela_atual: null,
+    parcela_total: null,
+  });
+
+  if (!duracao) {
+    await updateRow(r.id, patch);
+    await updateIds(proximos.map((x) => x.id), campos);
+    return;
+  }
+
+  if (duracao.semFim) {
+    await updateRow(r.id, { ...patch, grupo: null });
+    await updateIds(proximos.map((x) => x.id), { ...campos, grupo: null });
+    const ultimo = proximos.length ? proximos[proximos.length - 1].mes : patch.mes;
+    const depois = await fetchRange(addMonths(ultimo, 1), "2999-12-01");
+    const meses = porMes(depois);
+    const jaTem = new Set(
+      depois.filter((x) => x.kind === r.kind && x.descricao === campos.descricao && recorrente(x)).map((x) => x.mes),
+    );
+    const faltam = [...meses.keys()].filter((m) => mesCriado(meses.get(m)!) && !jaTem.has(m)).sort();
+    await insertRows(faltam.map((m) => modelo(m, null)));
+    await garantirMeses();
+    return;
+  }
+
+  const ate = duracao.ate;
+  const grupo = r.grupo ?? (await encerrarAntes(r, patch.mes));
+  const dentro = proximos.filter((x) => x.mes <= ate);
+  await deleteRows(proximos.filter((x) => x.mes > ate).map((x) => x.id));
+  await updateRow(r.id, { ...patch, grupo });
+  await updateIds(dentro.map((x) => x.id), { ...campos, grupo });
+  const ultimo = dentro.length ? dentro[dentro.length - 1].mes : patch.mes;
+  if (ultimo < ate) {
+    const ja = await fetchRange(addMonths(ultimo, 1), ate);
+    const jaTem = new Set(
+      ja.filter((x) => x.kind === r.kind && x.descricao === campos.descricao && recorrente(x)).map((x) => x.mes),
+    );
+    const n = monthsBetween(ultimo, ate);
+    const novos = Array.from({ length: n }, (_, i) => addMonths(ultimo, i + 1)).filter((m) => !jaTem.has(m));
+    await insertRows(novos.map((m) => modelo(m, grupo)));
+  }
+}
+
+/**
+ * A bill with no end gets one: its rows before `antesDe` join a new grupo, so no month is
+ * ever copied from them again ("Criar mês" and garantirMeses only copy rows without grupo).
+ * Returns that grupo, for the rows that stay. Does nothing to a bill that already has one.
+ */
+async function encerrarAntes(r: Lancamento, antesDe: string): Promise<string> {
+  const grupo = crypto.randomUUID();
+  if (r.grupo || !recorrente(r)) return r.grupo ?? grupo;
+  const { data, error } = await supabase()
+    .from("lancamentos")
+    .select("*")
+    .lte("mes", addMonths(antesDe, -1))
+    .eq("kind", r.kind)
+    .eq("descricao", r.descricao);
+  if (error) throw error;
+  await updateIds((data as Lancamento[]).map(norm).filter(recorrente).map((x) => x.id), { grupo });
+  return grupo;
+}
+
+/**
+ * Deletes `r` and `proximos` (from fetchProximos). A bill with no end stops there: its earlier
+ * months are closed (encerrarAntes), or a new month would copy it back from the last one.
+ */
+export async function excluirDaquiEmDiante(r: Lancamento, proximos: Lancamento[]) {
+  await encerrarAntes(r, r.mes);
+  await deleteRows([r.id, ...proximos.map((x) => x.id)]);
 }

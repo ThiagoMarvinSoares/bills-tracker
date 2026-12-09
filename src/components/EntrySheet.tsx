@@ -4,15 +4,19 @@ import { useEffect, useState } from "react";
 import { CATEGORIAS, TIPOS, TIPO_AJUDA } from "@/lib/constants";
 import {
   deleteRow,
-  deleteRows,
+  excluirDaquiEmDiante,
   dividir,
   fetchProximos,
+  fimDaSerie,
   linhasParcelas,
   inserirAte,
   inserirSemFim,
   insertRows,
   MESES_REPETIR,
   mesDaFatura,
+  recorrente,
+  salvarDaquiEmDiante,
+  type Duracao,
   updateGrupo,
   updateRow,
   useCartoes,
@@ -29,6 +33,11 @@ type Props = {
   mes: string;
   editing: Lancamento | null;
 };
+
+type Payload = Pick<
+  Lancamento,
+  "kind" | "mes" | "descricao" | "categoria" | "tipo" | "cartao_id" | "valor" | "pago" | "observacao"
+>;
 
 /** A receita either repeats ("Criar mês" copies it) or happens once (Pontual). */
 const REPETE = ["Todo mês", "Só este mês"] as const;
@@ -49,6 +58,10 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   /** Last month a new repeating row is created in (YYYY-MM). */
   const [ateSel, setAteSel] = useState(addMonths(mes, MESES_REPETIR - 1).slice(0, 7));
   const [duracao, setDuracao] = useState<(typeof DURACAO)[number]>("Sem data para acabar");
+  /** How the edited bill lasted when the form opened, to tell whether that changed. */
+  const [inicial, setInicial] = useState<{ semFim: boolean; ate: string } | null>(null);
+  /** Set while asking whether an edit goes to the following months too. */
+  const [aplicar, setAplicar] = useState<{ payload: Payload; n: number; ultimo: string } | null>(null);
   const [pago, setPago] = useState(false);
   const [observacao, setObservacao] = useState("");
   const [verObs, setVerObs] = useState(false);
@@ -73,7 +86,19 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     setCartaoId(editing?.cartao_id ?? "");
     setMesSel((editing?.mes ?? mes).slice(0, 7));
     setAteSel(addMonths(editing?.mes ?? mes, MESES_REPETIR - 1).slice(0, 7));
-    setDuracao("Sem data para acabar");
+    setAplicar(null);
+    // A bill "até um mês" is a grupo that isn't an installment purchase.
+    const limitada = !!editing?.grupo && editing.tipo !== "Parcelado";
+    setDuracao(limitada ? "Até um mês" : "Sem data para acabar");
+    setInicial(editing && (limitada || recorrente(editing)) ? { semFim: !limitada, ate: "" } : null);
+    if (editing && limitada) {
+      fimDaSerie(editing)
+        .then((m) => {
+          setAteSel(m.slice(0, 7));
+          setInicial({ semFim: false, ate: m.slice(0, 7) });
+        })
+        .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    }
     setPago(editing?.pago ?? false);
     setObservacao(editing?.observacao ?? "");
     setVerObs(!!editing?.observacao);
@@ -85,7 +110,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   const isDesp = kind === "despesa";
   const valorN = parseMoney(valor);
   // New Fixo / Variável bills and "todo mês" receitas are created in the coming months too.
-  const repetindo = !editing && (isDesp ? tipo === "Fixo" || tipo === "Variável" : repete === "Todo mês");
+  const repetindo = isDesp ? tipo === "Fixo" || tipo === "Variável" : repete === "Todo mês";
   const semFim = duracao === "Sem data para acabar";
   const ateValido = !repetindo || semFim || ateSel >= mesSel;
   // A new Parcelado creates every remaining installment, like the quick box and the Parcelas tab.
@@ -112,7 +137,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     if (!valido) return;
     setSaving(true);
     setError(null);
-    const payload = {
+    const payload: Payload = {
       kind,
       mes: `${mesSel}-01`,
       descricao: descricao.trim(),
@@ -125,12 +150,20 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     };
     try {
       if (editing) {
-        // The card belongs to the whole purchase, not to one installment.
-        // Move the whole purchase first: a failure here leaves nothing split.
-        if (editing.grupo && payload.cartao_id !== editing.cartao_id) {
-          await updateGrupo(editing.grupo, { cartao_id: payload.cartao_id });
+        const mudouDuracao =
+          repetindo && (inicial === null || inicial.semFim !== semFim || (!semFim && inicial.ate !== ateSel));
+        if (mudouDuracao) {
+          // Becoming repeating, or a new end: only makes sense from this month on.
+          await salvarDaquiEmDiante(editing, payload, duracaoEscolhida());
+        } else {
+          const proximos =
+            editing.grupo || recorrente(editing) ? (await fetchProximos(editing)).filter((x) => x.mes > payload.mes) : [];
+          if (proximos.length > 0) {
+            setAplicar({ payload, n: proximos.length, ultimo: proximos[proximos.length - 1].mes });
+            return;
+          }
+          await salvarSo(editing, payload);
         }
-        await updateRow(editing.id, payload);
       } else {
         const novo = { ...payload, data: null, grupo: null, parcela_atual: null, parcela_total: null };
         if (parcelando) {
@@ -149,6 +182,38 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
         }
         else await insertRows([novo]);
       }
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function duracaoEscolhida(): Duracao | null {
+    if (!repetindo) return null;
+    return semFim ? { semFim: true } : { semFim: false, ate: `${ateSel}-01` };
+  }
+
+  /** Saves an edit on this month only. */
+  async function salvarSo(r: Lancamento, payload: Payload) {
+    // The card belongs to the whole purchase, not to one installment.
+    // Move the whole purchase first: a failure here leaves nothing split.
+    if (r.grupo && r.tipo === "Parcelado" && payload.cartao_id !== r.cartao_id) {
+      await updateGrupo(r.grupo, { cartao_id: payload.cartao_id });
+    }
+    await updateRow(r.id, payload);
+  }
+
+  /** Answer to "only this month or from here on?" for an edit. */
+  async function confirmarAplicar(daquiEmDiante: boolean) {
+    if (!editing || !aplicar) return;
+    setSaving(true);
+    setError(null);
+    try {
+      if (daquiEmDiante) await salvarDaquiEmDiante(editing, aplicar.payload, duracaoEscolhida());
+      else await salvarSo(editing, aplicar.payload);
       onSaved();
       onClose();
     } catch (err) {
@@ -178,7 +243,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     if (!editing) return;
     setSaving(true);
     try {
-      if (proximos.length > 0) await deleteRows([editing.id, ...proximos.map((r) => r.id)]);
+      if (proximos.length > 0) await excluirDaquiEmDiante(editing, proximos);
       else await deleteRow(editing.id);
       onSaved();
       onClose();
@@ -365,7 +430,24 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
 
         {error && <p className="text-sm text-rose-700">Erro: {error}</p>}
 
-        {editing && excluindo ? (
+        {editing && aplicar ? (
+          <div className="space-y-2 rounded-xl bg-sky-50 p-3 ring-1 ring-sky-200">
+            <p className="text-sm text-sky-900">
+              <b>{editing.descricao}</b> também está em {aplicar.n} {aplicar.n > 1 ? "meses seguintes" : "mês seguinte"} (até{" "}
+              {monthShort(aplicar.ultimo)}). A mudança vale para:
+            </p>
+            <button type="button" onClick={() => confirmarAplicar(true)} disabled={saving} className={`${btnPrimary} w-full`}>
+              {monthShort(aplicar.payload.mes)} em diante ({aplicar.n + 1} meses)
+            </button>
+            <button type="button" onClick={() => confirmarAplicar(false)} disabled={saving} className={`${btnGhost} w-full`}>
+              Só {monthShort(aplicar.payload.mes)}
+            </button>
+            <button type="button" onClick={() => setAplicar(null)} disabled={saving} className={`${btnGhost} w-full`}>
+              Cancelar
+            </button>
+            <p className="text-center text-xs text-sky-800">O &quot;pago&quot; de cada mês não muda.</p>
+          </div>
+        ) : editing && excluindo ? (
           <ExcluirEscolha
             r={editing}
             proximos={excluindo}
@@ -386,7 +468,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
             </button>
           </div>
         )}
-        {motivo && !excluindo && <p className="text-center text-sm text-slate-500">{motivo}</p>}
+        {motivo && !excluindo && !aplicar && <p className="text-center text-sm text-slate-500">{motivo}</p>}
       </form>
     </Sheet>
   );

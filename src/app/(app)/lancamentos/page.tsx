@@ -135,7 +135,8 @@ export default function LancamentosPage() {
 
 
   // Installments and card purchases may already sit in a future month; it still needs its bills.
-  const vazio = rows !== null && !mesCriado(rows);
+  // Bills with an end (a grupo that isn't an installment) also mean the month has its bills.
+  const vazio = rows !== null && !mesCriado(rows) && !rows.some((r) => r.grupo && r.tipo !== "Parcelado");
   const editar = (r: Lancamento) => setSheet({ open: true, editing: r });
 
   return (
