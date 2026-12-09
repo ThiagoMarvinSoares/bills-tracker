@@ -6,13 +6,15 @@ import {
   deleteRow,
   deleteRows,
   fetchProximos,
+  inserirRepetindo,
   insertRows,
+  MESES_REPETIR,
   mesDaFatura,
   updateGrupo,
   updateRow,
   useCartoes,
 } from "@/lib/data";
-import { brl, monthShort, moneyInput, parseMoney } from "@/lib/format";
+import { addMonths, brl, monthShort, monthsBetween, moneyInput, parseMoney } from "@/lib/format";
 import type { Kind, Lancamento } from "@/lib/types";
 import { Chips, Field, Sheet, btnGhost, btnPrimary, inputCls } from "./ui";
 
@@ -37,6 +39,8 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   const [cartaoId, setCartaoId] = useState("");
   const { cartoes } = useCartoes();
   const [mesSel, setMesSel] = useState(mes.slice(0, 7));
+  /** Last month a new repeating row is created in (YYYY-MM). */
+  const [ateSel, setAteSel] = useState(addMonths(mes, MESES_REPETIR - 1).slice(0, 7));
   const [pago, setPago] = useState(false);
   const [observacao, setObservacao] = useState("");
   const [verObs, setVerObs] = useState(false);
@@ -56,6 +60,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     setRepete(editing?.tipo === "Pontual" ? "Só este mês" : "Todo mês");
     setCartaoId(editing?.cartao_id ?? "");
     setMesSel((editing?.mes ?? mes).slice(0, 7));
+    setAteSel(addMonths(editing?.mes ?? mes, MESES_REPETIR - 1).slice(0, 7));
     setPago(editing?.pago ?? false);
     setObservacao(editing?.observacao ?? "");
     setVerObs(!!editing?.observacao);
@@ -63,7 +68,10 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
 
   const isDesp = kind === "despesa";
   const valorN = parseMoney(valor);
-  const valido = descricao.trim() !== "" && valorN > 0;
+  // New Fixo / Variável bills and "todo mês" receitas are created in the coming months too.
+  const repetindo = !editing && (isDesp ? tipo === "Fixo" || tipo === "Variável" : repete === "Todo mês");
+  const ateValido = !repetindo || ateSel >= mesSel;
+  const valido = descricao.trim() !== "" && valorN > 0 && ateValido;
 
   async function salvar(e: React.FormEvent) {
     e.preventDefault();
@@ -90,7 +98,9 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
         }
         await updateRow(editing.id, payload);
       } else {
-        await insertRows([{ ...payload, data: null, grupo: null, parcela_atual: null, parcela_total: null }]);
+        const novo = { ...payload, data: null, grupo: null, parcela_atual: null, parcela_total: null };
+        if (repetindo) await inserirRepetindo(novo, `${ateSel}-01`);
+        else await insertRows([novo]);
       }
       onSaved();
       onClose();
@@ -234,6 +244,19 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
             </button>
           </Field>
         </div>
+
+        {repetindo && (
+          <Field
+            label="Repetir até"
+            hint={
+              ateValido
+                ? `Cria em ${monthsBetween(`${mesSel}-01`, `${ateSel}-01`) + 1} meses, de ${monthShort(`${mesSel}-01`)} a ${monthShort(`${ateSel}-01`)}. Depois, "Criar mês" continua copiando.`
+                : "Tem que ser o mesmo mês ou depois."
+            }
+          >
+            <input type="month" className={inputCls} value={ateSel} min={mesSel} onChange={(e) => setAteSel(e.target.value)} required />
+          </Field>
+        )}
 
         {verObs ? (
           <Field label="Observação">

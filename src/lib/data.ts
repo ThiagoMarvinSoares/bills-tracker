@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "./supabase/client";
 import type { Cartao, Lancamento, NovoLancamento } from "./types";
-import { addMonths, monthKey, parseMoney } from "./format";
+import { addMonths, monthKey, monthsBetween, parseMoney } from "./format";
 import { CATEGORIAS, TIPOS } from "./constants";
 
 function norm(r: Lancamento): Lancamento {
@@ -149,6 +149,31 @@ export function proximoMes(rows: Lancamento[], destino: string): NovoLancamento[
 }
 
 export const mesAnterior = (mes: string) => addMonths(mes, -1);
+
+/** How far a new repeating bill or receita is created by default: this month and the next 11. */
+export const MESES_REPETIR = 12;
+
+/**
+ * Inserts a repeating row in every month from `novo.mes` to `ate` (inclusive), so it shows up
+ * in the coming months right away. Months that already have it (same kind and name, repeating)
+ * are skipped, so nothing is duplicated. Returns how many months got it.
+ */
+export async function inserirRepetindo(novo: NovoLancamento, ate: string): Promise<number> {
+  const n = Math.max(0, monthsBetween(novo.mes, ate)) + 1;
+  const meses = Array.from({ length: n }, (_, i) => addMonths(novo.mes, i));
+  const { data, error } = await supabase()
+    .from("lancamentos")
+    .select("*")
+    .gte("mes", meses[0])
+    .lte("mes", meses[n - 1])
+    .eq("kind", novo.kind)
+    .eq("descricao", novo.descricao);
+  if (error) throw error;
+  const jaTem = new Set((data as Lancamento[]).map(norm).filter(recorrente).map((r) => r.mes));
+  const linhas = meses.filter((m) => m === novo.mes || !jaTem.has(m)).map((mes) => ({ ...novo, mes }));
+  await insertRows(linhas);
+  return linhas.length;
+}
 
 /**
  * The same bill in the months after `r`: the rest of an installment purchase, or the copies

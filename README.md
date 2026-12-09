@@ -45,6 +45,7 @@ Abra o endereço da Vercel → menu do navegador → **Adicionar à tela de iní
 - **Gasto no débito/PIX** (caixa do Resumo): despesa *Pontual*, já paga.
 - **Gasto no cartão**: entra na fatura do mês certo (pelo dia de fechamento e vencimento do cartão), em aberto até "Pagar fatura". A fatura é a soma das compras; não existe linha de fatura digitada à mão.
 - **Parcelado**: valor total dividido em X vezes (centavos ajustados na última), uma conta por mês, no cartão ou não.
+- **Conta que repete** (Fixo, Variável, receita "Todo mês"): ao lançar, já é criada nos próximos meses ("Repetir até", padrão 12 meses). Mês que já tem a conta com o mesmo nome é pulado.
 - **Criar mês**: copia as contas Fixas e Variáveis e as receitas marcadas "Todo mês". Pontuais (compras do dia a dia, no cartão ou não), receitas "Só este mês" e parcelas não são copiadas; as parcelas já são criadas todas de uma vez.
 - **Excluir**: se a conta também existe nos meses seguintes (conta que repete, ou as próximas parcelas), dá para excluir só no mês ou daquele mês em diante.
 - **Estimativas de cartão** importadas da planilha: apague a do mês quando começar a lançar as compras do cartão naquele mês, senão conta duas vezes.
