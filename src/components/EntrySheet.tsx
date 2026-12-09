@@ -5,7 +5,9 @@ import { CATEGORIAS, TIPOS, TIPO_AJUDA } from "@/lib/constants";
 import {
   deleteRow,
   deleteRows,
+  dividir,
   fetchProximos,
+  linhasParcelas,
   inserirRepetindo,
   insertRows,
   MESES_REPETIR,
@@ -29,6 +31,8 @@ type Props = {
 
 /** A receita either repeats ("Criar mês" copies it) or happens once (Pontual). */
 const REPETE = ["Todo mês", "Só este mês"] as const;
+const MODO_VALOR = ["Valor da parcela", "Valor total"] as const;
+const VEZES = Array.from({ length: 47 }, (_, i) => i + 2); // 2..48
 
 export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props) {
   const [descricao, setDescricao] = useState("");
@@ -46,6 +50,10 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   const [verObs, setVerObs] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // New installment purchase: how many, which one falls in the chosen month, what the value means.
+  const [vezes, setVezes] = useState(10);
+  const [parcelaAtual, setParcelaAtual] = useState(1);
+  const [modoValor, setModoValor] = useState<(typeof MODO_VALOR)[number]>("Valor da parcela");
   /** Set while asking whether to delete only this month or the following ones too. */
   const [excluindo, setExcluindo] = useState<Lancamento[] | null>(null);
 
@@ -64,6 +72,9 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     setPago(editing?.pago ?? false);
     setObservacao(editing?.observacao ?? "");
     setVerObs(!!editing?.observacao);
+    setVezes(10);
+    setParcelaAtual(1);
+    setModoValor("Valor da parcela");
   }, [open, editing, kind, mes]);
 
   const isDesp = kind === "despesa";
@@ -71,7 +82,24 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   // New Fixo / Variável bills and "todo mês" receitas are created in the coming months too.
   const repetindo = !editing && (isDesp ? tipo === "Fixo" || tipo === "Variável" : repete === "Todo mês");
   const ateValido = !repetindo || ateSel >= mesSel;
-  const valido = descricao.trim() !== "" && valorN > 0 && ateValido;
+  // A new Parcelado creates every remaining installment, like the quick box and the Parcelas tab.
+  const parcelando = !editing && isDesp && tipo === "Parcelado";
+  const valoresParcelas =
+    parcelando && valorN > 0 ? (modoValor === "Valor total" ? dividir(valorN, vezes) : Array(vezes).fill(valorN)) : [];
+  const restantes = valoresParcelas.slice(parcelaAtual - 1);
+  const motivo =
+    descricao.trim() === ""
+      ? isDesp
+        ? "Falta a descrição."
+        : "Falta dizer de onde vem."
+      : !(valorN > 0)
+        ? "Falta o valor (ex.: 227,59)."
+        : !ateValido
+          ? '"Repetir até" tem que ser o mesmo mês do lançamento ou depois.'
+          : !/^\d{4}-\d{2}$/.test(mesSel)
+            ? "Escolha o mês."
+            : null;
+  const valido = motivo === null;
 
   async function salvar(e: React.FormEvent) {
     e.preventDefault();
@@ -99,7 +127,17 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
         await updateRow(editing.id, payload);
       } else {
         const novo = { ...payload, data: null, grupo: null, parcela_atual: null, parcela_total: null };
-        if (repetindo) await inserirRepetindo(novo, `${ateSel}-01`);
+        if (parcelando) {
+          const linhas = linhasParcelas({
+            descricao: payload.descricao,
+            valores: valoresParcelas,
+            inicio: payload.mes,
+            categoria,
+            cartao_id: payload.cartao_id,
+            desde: parcelaAtual,
+          }).map((l, i) => (i === 0 ? { ...l, pago, observacao: payload.observacao ?? l.observacao } : l));
+          await insertRows(linhas);
+        } else if (repetindo) await inserirRepetindo(novo, `${ateSel}-01`);
         else await insertRows([novo]);
       }
       onSaved();
@@ -145,7 +183,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   const titulo = `${editing ? "Editar" : "Nova"} ${isDesp ? "despesa" : "receita"}`;
 
   const campoValor = (
-    <Field label="Valor (R$)">
+    <Field label={parcelando ? `${modoValor} (R$)` : "Valor (R$)"}>
       <input
         className={inputCls}
         inputMode="decimal"
@@ -191,6 +229,47 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
             <Field label="Tipo" hint={TIPO_AJUDA[tipo]}>
               <Chips options={TIPOS} value={tipo} onChange={setTipo} />
             </Field>
+            {parcelando && (
+              <div className="space-y-3 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+                <Chips options={MODO_VALOR} value={modoValor} onChange={setModoValor} />
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Em quantas vezes">
+                    <select
+                      className={inputCls}
+                      value={vezes}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setVezes(v);
+                        setParcelaAtual((p) => Math.min(p, v));
+                      }}
+                    >
+                      {VEZES.map((v) => (
+                        <option key={v} value={v}>
+                          {v}×
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label={`Parcela de ${monthShort(`${mesSel}-01`)}`}>
+                    <select className={inputCls} value={parcelaAtual} onChange={(e) => setParcelaAtual(Number(e.target.value))}>
+                      {Array.from({ length: vezes }, (_, i) => i + 1).map((k) => (
+                        <option key={k} value={k}>
+                          {k}/{vezes}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                {restantes.length > 0 && (
+                  <p className="text-sm text-amber-900">
+                    Cria {restantes.length === 1 ? "a parcela" : `as parcelas ${parcelaAtual} a ${vezes}`}:{" "}
+                    {restantes.length}× de <b>{brl(restantes[0])}</b>
+                    {restantes[restantes.length - 1] !== restantes[0] && <> (última {brl(restantes[restantes.length - 1])})</>}, de{" "}
+                    {monthShort(`${mesSel}-01`)} a {monthShort(addMonths(`${mesSel}-01`, restantes.length - 1))}.
+                  </p>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <Field
@@ -287,10 +366,11 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
               </button>
             )}
             <button type="submit" disabled={!valido || saving} className={`${btnPrimary} flex-1`}>
-              {saving ? "Salvando…" : "Salvar"}
+              {saving ? "Salvando…" : parcelando && restantes.length > 1 ? `Salvar ${restantes.length} parcelas` : "Salvar"}
             </button>
           </div>
         )}
+        {motivo && !excluindo && <p className="text-center text-sm text-slate-500">{motivo}</p>}
       </form>
     </Sheet>
   );

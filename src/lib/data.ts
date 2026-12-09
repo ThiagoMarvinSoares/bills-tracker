@@ -199,23 +199,31 @@ export function dividir(total: number, n: number): number[] {
   return Array.from({ length: n }, (_, i) => (i === n - 1 ? cents - base * (n - 1) : base) / 100);
 }
 
-/** One row per installment, linked by a new `grupo`, starting at `inicio` (YYYY-MM-01). */
+/**
+ * One row per installment, linked by a new `grupo`, starting at `inicio` (YYYY-MM-01).
+ * `valores` has every installment; `desde` (1-based, default 1) skips the ones already paid
+ * before the app, so a purchase on its 6th of 10 installments starts at 6/10 in `inicio`.
+ */
 export function linhasParcelas(p: {
   descricao: string;
   valores: number[];
   inicio: string;
   categoria: string;
   cartao_id: string | null;
+  desde?: number;
 }): NovoLancamento[] {
   const grupo = crypto.randomUUID();
   const total = p.valores.length;
-  return p.valores.map((valor, i) => ({
-    kind: "despesa",
-    mes: addMonths(p.inicio, i),
+  const pular = Math.min(Math.max((p.desde ?? 1) - 1, 0), total - 1);
+  return p.valores.slice(pular).map((valor, j) => {
+    const i = j + pular;
+    return {
+    kind: "despesa" as const,
+    mes: addMonths(p.inicio, j),
     data: null,
     descricao: p.descricao,
     categoria: p.categoria,
-    tipo: "Parcelado",
+    tipo: "Parcelado" as const,
     valor,
     pago: false,
     observacao: i === total - 1 ? "Última parcela" : null,
@@ -223,7 +231,8 @@ export function linhasParcelas(p: {
     cartao_id: p.cartao_id,
     parcela_atual: i + 1,
     parcela_total: total,
-  }));
+    };
+  });
 }
 
 // ---------------------------------------------------------------- cartões
