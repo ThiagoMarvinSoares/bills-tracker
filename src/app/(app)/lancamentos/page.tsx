@@ -7,12 +7,11 @@ import { MonthSwitcher, useMes } from "@/components/MonthProvider";
 import { Card, Chips, ErrorBox, Loading, PageHeader, btnPrimary, inputCls } from "@/components/ui";
 import {
   buscar,
+  criarMes,
   fetchRange,
-  insertRows,
   mesAnterior,
   mesCriado,
   nomeLancamento,
-  proximoMes,
   updateRow,
   useCartoes,
   useRange,
@@ -119,20 +118,13 @@ export default function LancamentosPage() {
     }
   }
 
-  async function criarMes() {
+  async function criarMesAgora() {
     setCriando(true);
     setErroCriar(null);
     try {
-      // Re-check after the click: the other phone may have created the month meanwhile.
-      const atual = await fetchRange(mes, mes);
-      if (mesCriado(atual)) {
-        await reload();
-        throw new Error(`${monthShort(mes)} já foi criado (talvez no outro celular).`);
-      }
-      const anterior = await fetchRange(mesAnterior(mes), mesAnterior(mes));
-      const novos = proximoMes(anterior, mes);
-      if (novos.length === 0) throw new Error(`${monthShort(mesAnterior(mes))} também está vazio.`);
-      await insertRows(novos);
+      const r = await criarMes(mes);
+      if (r === "anterior-vazio") throw new Error(`${monthShort(mesAnterior(mes))} também está vazio.`);
+      if (r === "ja-existe") setErroCriar(`${monthShort(mes)} já foi criado (talvez no outro celular).`);
       await recarregar();
     } catch (e) {
       setErroCriar(e instanceof Error ? e.message : String(e));
@@ -140,6 +132,7 @@ export default function LancamentosPage() {
       setCriando(false);
     }
   }
+
 
   // Installments and card purchases may already sit in a future month; it still needs its bills.
   const vazio = rows !== null && !mesCriado(rows);
@@ -223,7 +216,7 @@ export default function LancamentosPage() {
                 Copio as contas fixas, as variáveis e as receitas que repetem de {monthShort(mesAnterior(mes))}.
                 Parcelas e compras no cartão já estão lá. Gastos e receitas &quot;só este mês&quot; não são copiados.
               </p>
-              <button onClick={criarMes} disabled={criando} className={btnPrimary}>
+              <button onClick={criarMesAgora} disabled={criando} className={btnPrimary}>
                 {criando ? "Criando…" : `Criar ${monthShort(mes)} a partir de ${monthShort(mesAnterior(mes))}`}
               </button>
               {erroCriar && <p className="mt-3 text-sm text-rose-700">{erroCriar}</p>}

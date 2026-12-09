@@ -8,7 +8,8 @@ import {
   dividir,
   fetchProximos,
   linhasParcelas,
-  inserirRepetindo,
+  inserirAte,
+  inserirSemFim,
   insertRows,
   MESES_REPETIR,
   mesDaFatura,
@@ -32,6 +33,8 @@ type Props = {
 /** A receita either repeats ("Criar mês" copies it) or happens once (Pontual). */
 const REPETE = ["Todo mês", "Só este mês"] as const;
 const MODO_VALOR = ["Valor da parcela", "Valor total"] as const;
+/** How long a repeating bill lasts: no end (the default, like a rent) or until a chosen month. */
+const DURACAO = ["Sem data para acabar", "Até um mês"] as const;
 const VEZES = Array.from({ length: 47 }, (_, i) => i + 2); // 2..48
 
 export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props) {
@@ -45,6 +48,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   const [mesSel, setMesSel] = useState(mes.slice(0, 7));
   /** Last month a new repeating row is created in (YYYY-MM). */
   const [ateSel, setAteSel] = useState(addMonths(mes, MESES_REPETIR - 1).slice(0, 7));
+  const [duracao, setDuracao] = useState<(typeof DURACAO)[number]>("Sem data para acabar");
   const [pago, setPago] = useState(false);
   const [observacao, setObservacao] = useState("");
   const [verObs, setVerObs] = useState(false);
@@ -69,6 +73,7 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
     setCartaoId(editing?.cartao_id ?? "");
     setMesSel((editing?.mes ?? mes).slice(0, 7));
     setAteSel(addMonths(editing?.mes ?? mes, MESES_REPETIR - 1).slice(0, 7));
+    setDuracao("Sem data para acabar");
     setPago(editing?.pago ?? false);
     setObservacao(editing?.observacao ?? "");
     setVerObs(!!editing?.observacao);
@@ -81,7 +86,8 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
   const valorN = parseMoney(valor);
   // New Fixo / Variável bills and "todo mês" receitas are created in the coming months too.
   const repetindo = !editing && (isDesp ? tipo === "Fixo" || tipo === "Variável" : repete === "Todo mês");
-  const ateValido = !repetindo || ateSel >= mesSel;
+  const semFim = duracao === "Sem data para acabar";
+  const ateValido = !repetindo || semFim || ateSel >= mesSel;
   // A new Parcelado creates every remaining installment, like the quick box and the Parcelas tab.
   const parcelando = !editing && isDesp && tipo === "Parcelado";
   const valoresParcelas =
@@ -137,7 +143,10 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
             desde: parcelaAtual,
           }).map((l, i) => (i === 0 ? { ...l, pago, observacao: payload.observacao ?? l.observacao } : l));
           await insertRows(linhas);
-        } else if (repetindo) await inserirRepetindo(novo, `${ateSel}-01`);
+        } else if (repetindo) {
+          if (semFim) await inserirSemFim(novo);
+          else await inserirAte(novo, `${ateSel}-01`);
+        }
         else await insertRows([novo]);
       }
       onSaved();
@@ -326,14 +335,21 @@ export function EntrySheet({ open, onClose, onSaved, kind, mes, editing }: Props
 
         {repetindo && (
           <Field
-            label="Repetir até"
+            label="Até quando?"
             hint={
-              ateValido
-                ? `Cria em ${monthsBetween(`${mesSel}-01`, `${ateSel}-01`) + 1} meses, de ${monthShort(`${mesSel}-01`)} a ${monthShort(`${ateSel}-01`)}. Depois, "Criar mês" continua copiando.`
-                : "Tem que ser o mesmo mês ou depois."
+              semFim
+                ? "Entra neste mês e em todos os seguintes, até vocês excluírem (Excluir → deste mês em diante)."
+                : ateValido
+                  ? `Cria em ${monthsBetween(`${mesSel}-01`, `${ateSel}-01`) + 1} meses, de ${monthShort(`${mesSel}-01`)} a ${monthShort(`${ateSel}-01`)}.`
+                  : "Tem que ser o mesmo mês ou depois."
             }
           >
-            <input type="month" className={inputCls} value={ateSel} min={mesSel} onChange={(e) => setAteSel(e.target.value)} required />
+            <div className="space-y-2">
+              <Chips options={DURACAO} value={duracao} onChange={setDuracao} />
+              {!semFim && (
+                <input type="month" className={inputCls} value={ateSel} min={mesSel} onChange={(e) => setAteSel(e.target.value)} required />
+              )}
+            </div>
           </Field>
         )}
 

@@ -10,6 +10,10 @@ function norm(r: Lancamento): Lancamento {
   return { ...r, valor: Number(r.valor ?? 0) };
 }
 
+/** Fired after rows change outside the screen's own actions (e.g. months created on startup). */
+const MUDOU = "financas:lancamentos-mudaram";
+const avisarMudanca = () => window.dispatchEvent(new Event(MUDOU));
+
 /** Rows with mes in [from, to] (inclusive), ordered for display. */
 export async function fetchRange(from: string, to: string): Promise<Lancamento[]> {
   const { data, error } = await supabase()
@@ -37,6 +41,10 @@ export function useRange(from: string, to: string) {
   useEffect(() => {
     setRows(null);
     reload();
+  }, [reload]);
+  useEffect(() => {
+    window.addEventListener(MUDOU, reload);
+    return () => window.removeEventListener(MUDOU, reload);
   }, [reload]);
   return { rows, error, reload, setRows };
 }
@@ -115,18 +123,20 @@ export function resumir(rows: Lancamento[]): Resumo {
  * Rows that repeat every month: Fixo / Variável bills and receitas. One-offs are Pontual,
  * on either side ("só este mês" for a receita); receitas saved before that choice have no tipo and repeat.
  */
-export const recorrente = (r: Lancamento) =>
-  r.kind === "receita" ? r.tipo !== "Pontual" : (r.tipo === "Fixo" || r.tipo === "Variável") && r.valor > 0;
+export const recorrente = (r: Pick<Lancamento, "kind" | "tipo" | "valor" | "grupo">) =>
+  // A grupo ties rows of a series with an end (installments, a bill "até um mês"): never copied.
+  !r.grupo &&
+  (r.kind === "receita" ? r.tipo !== "Pontual" : (r.tipo === "Fixo" || r.tipo === "Variável") && r.valor > 0);
 
 /** A month is "created" once it has its recurring rows; installments and card purchases alone don't count. */
-export const mesCriado = (rows: Lancamento[]) => rows.some(recorrente);
+export const mesCriado = (rows: Pick<Lancamento, "kind" | "tipo" | "valor" | "grupo">[]) => rows.some(recorrente);
 
 /**
  * Builds next month from `rows` of the previous month: only `recorrente` rows are copied.
  * Pontual (one-off purchases, on card or not) is left out. Parcelado is skipped:
  * every installment row is created up front (NovaCompra, QuickAdd, the import).
  */
-export function proximoMes(rows: Lancamento[], destino: string): NovoLancamento[] {
+export function proximoMes(rows: NovoLancamento[], destino: string): NovoLancamento[] {
   const out: NovoLancamento[] = [];
   for (const r of rows.filter(recorrente)) {
     out.push({
@@ -150,27 +160,100 @@ export function proximoMes(rows: Lancamento[], destino: string): NovoLancamento[
 
 export const mesAnterior = (mes: string) => addMonths(mes, -1);
 
-/** How far a new repeating bill or receita is created by default: this month and the next 11. */
+/** Default reach of a bill "até um mês": this month and the next 11. */
 export const MESES_REPETIR = 12;
 
+/** Months kept created ahead of today, so the coming months already show the fixed bills. */
+const MESES_A_FRENTE = 11;
+
+const porMes = <T extends { mes: string }>(rows: T[]) => {
+  const m = new Map<string, T[]>();
+  for (const r of rows) m.set(r.mes, [...(m.get(r.mes) ?? []), r]);
+  return m;
+};
+
 /**
- * Inserts a repeating row in every month from `novo.mes` to `ate` (inclusive), so it shows up
- * in the coming months right away. Months that already have it (same kind and name, repeating)
- * are skipped, so nothing is duplicated. Returns how many months got it.
+ * Copies the previous month's repeating rows into `mes`, unless it already has its own.
+ * Re-reads both months, so a month the other phone just created is left alone.
  */
-export async function inserirRepetindo(novo: NovoLancamento, ate: string): Promise<number> {
+export async function criarMes(mes: string): Promise<"criado" | "ja-existe" | "anterior-vazio"> {
+  if (mesCriado(await fetchRange(mes, mes))) return "ja-existe";
+  const novos = proximoMes(await fetchRange(mesAnterior(mes), mesAnterior(mes)), mes);
+  if (novos.length === 0) return "anterior-vazio";
+  await insertRows(novos);
+  avisarMudanca();
+  return "criado";
+}
+
+/**
+ * Creates every month after the last created one up to `ate` (default: 11 months from now),
+ * each copied from the one before. This is what makes a bill "sem data para acabar" go on:
+ * it rolls into each new month. Only looks back a few months, so a long pause is left to "Criar mês".
+ * Returns how many months were created.
+ */
+export function garantirMeses(ate = addMonths(monthKey(), MESES_A_FRENTE)): Promise<number> {
+  // One run at a time (app start, a save, React's double effect in dev): each re-reads
+  // after the previous one finished, so no month is created twice from this phone.
+  const run = filaMeses.then(() => criarAte(ate));
+  filaMeses = run.catch(() => 0);
+  return run;
+}
+let filaMeses: Promise<unknown> = Promise.resolve();
+
+async function criarAte(ate: string): Promise<number> {
+  const rows = await fetchRange(addMonths(monthKey(), -3), ate);
+  const meses = porMes(rows);
+  const criados = [...meses.keys()].filter((m) => mesCriado(meses.get(m)!)).sort();
+  const ultimo = criados[criados.length - 1];
+  if (!ultimo || ultimo >= ate) return 0;
+  let anterior: NovoLancamento[] = meses.get(ultimo)!;
+  let n = 0;
+  for (let m = addMonths(ultimo, 1); m <= ate; m = addMonths(m, 1)) {
+    const novos = proximoMes(anterior, m);
+    if (novos.length === 0) break;
+    await insertRows(novos);
+    anterior = novos;
+    n++;
+  }
+  if (n > 0) avisarMudanca();
+  return n;
+}
+
+/** Months from `mes` on that already have the same repeating bill (same kind and name). */
+function mesesComMesmo(rows: Lancamento[], novo: NovoLancamento) {
+  return new Set(rows.filter((r) => r.kind === novo.kind && r.descricao === novo.descricao && recorrente(r)).map((r) => r.mes));
+}
+
+/**
+ * A bill with no end date: goes into `novo.mes` and every month after it that is already
+ * created; months not created yet get it when they are (garantirMeses / Criar mês copy it).
+ * Months that already have it are skipped. Returns how many months got it.
+ */
+export async function inserirSemFim(novo: NovoLancamento): Promise<number> {
+  // A far-ahead month must first get the other bills, or it would hold only this one.
+  await garantirMeses(novo.mes > addMonths(monthKey(), MESES_A_FRENTE) ? novo.mes : undefined);
+  const depois = await fetchRange(novo.mes, "2999-12-01");
+  const jaTem = mesesComMesmo(depois, novo);
+  const meses = porMes(depois);
+  const alvo = [novo.mes, ...[...meses.keys()].filter((m) => m > novo.mes && mesCriado(meses.get(m)!) && !jaTem.has(m))].sort();
+  await insertRows(alvo.map((mes) => ({ ...novo, mes })));
+  // The first bill ever (or one in the last created month) starts the following months.
+  await garantirMeses();
+  return alvo.length;
+}
+
+/**
+ * A bill "até um mês": one row per month from `novo.mes` to `ate`, tied by a `grupo`
+ * so it never rolls past `ate` and can be deleted as a whole. Months that already have
+ * the same repeating bill are skipped. Returns how many months got it.
+ */
+export async function inserirAte(novo: NovoLancamento, ate: string): Promise<number> {
   const n = Math.max(0, monthsBetween(novo.mes, ate)) + 1;
-  const meses = Array.from({ length: n }, (_, i) => addMonths(novo.mes, i));
-  const { data, error } = await supabase()
-    .from("lancamentos")
-    .select("*")
-    .gte("mes", meses[0])
-    .lte("mes", meses[n - 1])
-    .eq("kind", novo.kind)
-    .eq("descricao", novo.descricao);
-  if (error) throw error;
-  const jaTem = new Set((data as Lancamento[]).map(norm).filter(recorrente).map((r) => r.mes));
-  const linhas = meses.filter((m) => m === novo.mes || !jaTem.has(m)).map((mes) => ({ ...novo, mes }));
+  const jaTem = mesesComMesmo(await fetchRange(novo.mes, ate), novo);
+  const grupo = crypto.randomUUID();
+  const linhas = Array.from({ length: n }, (_, i) => addMonths(novo.mes, i))
+    .filter((m) => m === novo.mes || !jaTem.has(m))
+    .map((mes) => ({ ...novo, mes, grupo }));
   await insertRows(linhas);
   return linhas.length;
 }

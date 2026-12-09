@@ -43,7 +43,7 @@ type Result = { data: unknown; error: { message: string } | null };
 
 class Query implements PromiseLike<Result> {
   private filters: Filter[] = [];
-  private orders: string[] = [];
+  private orders: { col: string; dir: 1 | -1 }[] = [];
   private max = Infinity;
   private one = false;
   private op: "select" | "insert" | "update" | "delete" = "select";
@@ -88,8 +88,8 @@ class Query implements PromiseLike<Result> {
     this.filters.push((r) => r[col] !== null && r[col] !== undefined);
     return this;
   }
-  order(col: string) {
-    this.orders.push(col);
+  order(col: string, opts?: { ascending?: boolean }) {
+    this.orders.push({ col, dir: opts?.ascending === false ? -1 : 1 });
     return this;
   }
   limit(n: number) {
@@ -124,9 +124,9 @@ class Query implements PromiseLike<Result> {
       return { data: null, error: null };
     }
     const out = rows.filter(match).sort((a, b) => {
-      for (const c of this.orders) {
-        const d = String(a[c]).localeCompare(String(b[c]));
-        if (d) return d;
+      for (const { col, dir } of this.orders) {
+        const d = String(a[col]).localeCompare(String(b[col]));
+        if (d) return d * dir;
       }
       return 0;
     });

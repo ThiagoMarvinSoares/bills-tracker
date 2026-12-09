@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState } from "react";
+import { garantirMeses } from "@/lib/data";
 import { supabase } from "@/lib/supabase/client";
 import { addMonths, monthKey, monthLong } from "@/lib/format";
 
@@ -10,6 +11,11 @@ const STORAGE = "financas:mes";
 
 export function MonthProvider({ children }: { children: React.ReactNode }) {
   const [mes, setMesState] = useState<string | null>(null);
+
+  // Rolls the fixed bills into the coming months once per visit (screens reload when it creates any).
+  useEffect(() => {
+    garantirMeses().catch((e) => console.error("Não foi possível criar os próximos meses", e));
+  }, []);
 
   useEffect(() => {
     const saved = sessionStorage.getItem(STORAGE);
